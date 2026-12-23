@@ -103,6 +103,32 @@ export function usePinBoard(initialSize) {
     })
   }, [])
 
+  // Atomically paste a clipboard snapshot into multiple slots across all three arrays.
+  const pasteSlots = useCallback((indices, clipboard) => {
+    if (!clipboard || !Array.isArray(indices) || indices.length === 0) return
+    setPins((prev) => {
+      const n = [...prev]
+      for (const idx of indices) {
+        if (idx >= 0 && idx < n.length) n[idx] = clipboard.pinUrl
+      }
+      return n
+    })
+    setBleedImages((prev) => {
+      const n = [...prev]
+      for (const idx of indices) {
+        if (idx >= 0 && idx < n.length) n[idx] = clipboard.bleedUrl
+      }
+      return n
+    })
+    setOriginals((prev) => {
+      const n = [...prev]
+      for (const idx of indices) {
+        if (idx >= 0 && idx < n.length) n[idx] = clipboard.original
+      }
+      return n
+    })
+  }, [])
+
   // Swap two slots across all three arrays.
   const swapSlots = useCallback((targetIdx, sourceIdx) => {
     if (targetIdx === sourceIdx) return
@@ -149,6 +175,7 @@ export function usePinBoard(initialSize) {
     removeSlot,
     copySlot,
     pasteSlot,
+    pasteSlots,
     swapSlots,
     hydrate,
     clearAll,

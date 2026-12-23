@@ -4,7 +4,7 @@ import { ButtonGroup } from "@/components/ui/button-group"
 import {
   Download, Trash2, ZoomIn, ZoomOut, RotateCcw, Check,
   Save, FolderOpen, ChevronDown, Minus, Square, X, HelpCircle,
-  RefreshCw, CheckCircle, AlertCircle
+  RefreshCw, CheckCircle, AlertCircle, ClipboardPaste
 } from "lucide-react"
 import './App.css'
 import PinitIcon from './assets/PinitIcon.ico'
@@ -38,7 +38,7 @@ export default function App() {
   // Three parallel arrays (pins / originals / bleedImages) are managed inside the
   // hook but exposed as plain arrays so the rest of the component — and the
   // validated migration path — is unchanged.
-  const { pins, originals, bleedImages, setPin, setOriginal, setBleed, resize, removeSlot, copySlot, pasteSlot, swapSlots, hydrate, clearAll } = usePinBoard(DEFAULT_COLS * DEFAULT_ROWS)
+  const { pins, originals, bleedImages, setPin, setOriginal, setBleed, resize, removeSlot, copySlot, pasteSlot, pasteSlots, swapSlots, hydrate, clearAll } = usePinBoard(DEFAULT_COLS * DEFAULT_ROWS)
 
   const [selectedSlot, setSelectedSlot] = useState(null)
   const [cropTarget, setCropTarget] = useState(null)
@@ -79,6 +79,11 @@ export default function App() {
 
   // ── Pin clipboard ──────────────────────────────────────────────────────
   const [pinClipboard, setPinClipboard] = useState(null) // { pinUrl, bleedUrl, original }
+  const [copiedSourceSlot, setCopiedSourceSlot] = useState(null)
+  const [multiPasteOpen, setMultiPasteOpen] = useState(false)
+  const [multiPasteCount, setMultiPasteCount] = useState('1')
+  const [multiPasteToast, setMultiPasteToast] = useState(null)
+  const multiPasteToastTimerRef = useRef(null)
 
   // ── Templates ─────────────────────────────────────────────────────────
   const [templates, setTemplates] = useState([])
@@ -341,15 +346,98 @@ export default function App() {
     if (selectedSlot === idx) setSelectedSlot(null)
   }
 
+  useEffect(() => {
+    return () => {
+      if (multiPasteToastTimerRef.current) clearTimeout(multiPasteToastTimerRef.current)
+    }
+  }, [])
+
   const handleCopyPin = (idx) => {
     if (!pins[idx]) return
     setPinClipboard(copySlot(idx))
+    setCopiedSourceSlot(idx)
+    setMultiPasteCount((prev) => {
+      const n = Number(prev)
+      return prev.trim() !== '' && Number.isInteger(n) && n >= 1 ? prev : '1'
+    })
+    setMultiPasteOpen(true)
+  }
+
+  const openMultiPastePanel = () => {
+    setMultiPasteCount((prev) => {
+      const n = Number(prev)
+      return prev.trim() !== '' && Number.isInteger(n) && n >= 1 ? prev : '1'
+    })
+    setMultiPasteOpen(true)
+  }
+
+  const handleClearClipboard = () => {
+    setPinClipboard(null)
+    setCopiedSourceSlot(null)
+    setMultiPasteOpen(false)
   }
 
   const handlePastePin = (idx) => {
     if (!pinClipboard) return
     pasteSlot(idx, pinClipboard)
     setSelectedSlot(null)
+  }
+
+  // Multi-paste targeting: start from selected slot (if different from the just-copied slot),
+  // otherwise start from slot 1 (index 0) and scan forward for free slots.
+  const hasDestinationSelection =
+    selectedSlot !== null &&
+    selectedSlot !== copiedSourceSlot &&
+    selectedSlot >= 0 &&
+    selectedSlot < TOTAL_PINS
+  const multiPasteStartIdx = hasDestinationSelection ? selectedSlot : 0
+  const freeSlotsFromStart = []
+  for (let i = multiPasteStartIdx; i < TOTAL_PINS; i++) {
+    if (!pins[i]) freeSlotsFromStart.push(i)
+  }
+  const allFreeSlots = []
+  for (let i = 0; i < TOTAL_PINS; i++) {
+    if (!pins[i]) allFreeSlots.push(i)
+  }
+  const parsedMultiPasteCount = Number(multiPasteCount)
+  const isValidMultiPasteCount =
+    multiPasteCount.trim() !== '' &&
+    Number.isInteger(parsedMultiPasteCount) &&
+    parsedMultiPasteCount >= 1
+  const hasEnoughMultiPasteSlots =
+    isValidMultiPasteCount && parsedMultiPasteCount <= freeSlotsFromStart.length
+
+  const showMultiPasteToast = (count) => {
+    if (multiPasteToastTimerRef.current) clearTimeout(multiPasteToastTimerRef.current)
+    setMultiPasteToast(count)
+    multiPasteToastTimerRef.current = setTimeout(() => setMultiPasteToast(null), 2500)
+  }
+
+  const handleMultiPaste = () => {
+    if (!pinClipboard) return
+    const available = []
+    for (let i = multiPasteStartIdx; i < TOTAL_PINS; i++) {
+      if (!pins[i]) available.push(i)
+    }
+    if (!isValidMultiPasteCount || parsedMultiPasteCount > available.length) return
+
+    const targets = available.slice(0, parsedMultiPasteCount)
+    pasteSlots(targets, pinClipboard)
+    setMultiPasteOpen(false)
+    showMultiPasteToast(parsedMultiPasteCount)
+  }
+
+  const handleFillTemplate = () => {
+    if (!pinClipboard) return
+    const available = []
+    for (let i = 0; i < TOTAL_PINS; i++) {
+      if (!pins[i]) available.push(i)
+    }
+    if (available.length === 0) return
+
+    pasteSlots(available, pinClipboard)
+    setMultiPasteOpen(false)
+    showMultiPasteToast(available.length)
   }
 
   const handleFileSelect = (e) => {
@@ -1229,6 +1317,341 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {/* Multi-paste floating panel */}
+      {pinClipboard && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 24,
+            right: 24,
+            zIndex: 9000,
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 12,
+            boxShadow: '0 8px 28px rgba(0,0,0,0.45)',
+            color: 'var(--text)',
+            width: multiPasteOpen ? 312 : 'auto',
+            overflow: 'hidden',
+            WebkitAppRegion: 'no-drag',
+            pointerEvents: 'auto',
+          }}
+        >
+          {!multiPasteOpen ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px' }}>
+              <button
+                type="button"
+                onClick={openMultiPastePanel}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text)',
+                  cursor: 'pointer',
+                  padding: 0,
+                  fontSize: 13,
+                  fontWeight: 500,
+                }}
+                title="Abrir pegado múltiple"
+              >
+                <img
+                  src={pinClipboard.pinUrl}
+                  alt="Pin copiado"
+                  style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover', border: '1px solid var(--gold)' }}
+                />
+                <ClipboardPaste size={15} style={{ color: 'var(--gold)' }} />
+                <span>Pegar varios</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleClearClipboard}
+                title="Limpiar portapapeles"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  padding: 4,
+                  borderRadius: 6,
+                }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          ) : (
+            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <img
+                    src={pinClipboard.pinUrl}
+                    alt="Pin copiado"
+                    style={{ width: 32, height: 32, borderRadius: '50%', objectFit: 'cover', border: '1px solid var(--gold)' }}
+                  />
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.2, color: 'var(--text)' }}>Pegar pin copiado</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                      Desde slot {multiPasteStartIdx + 1} · {freeSlotsFromStart.length} libre{freeSlotsFromStart.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setMultiPasteOpen(false)}
+                    title="Contraer panel"
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      padding: 4,
+                      borderRadius: 6,
+                      display: 'flex',
+                    }}
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearClipboard}
+                    title="Limpiar portapapeles"
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--text-muted)',
+                      cursor: 'pointer',
+                      padding: 4,
+                      borderRadius: 6,
+                      display: 'flex',
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <label htmlFor="multi-paste-count" style={{ fontSize: 12, color: 'var(--text)' }}>
+                  Cantidad de copias
+                </label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = isValidMultiPasteCount ? parsedMultiPasteCount : 1
+                      setMultiPasteCount(String(Math.max(1, current - 1)))
+                    }}
+                    title="Restar 1"
+                    style={{
+                      width: 26,
+                      height: 28,
+                      borderRadius: 6,
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface3)',
+                      color: 'var(--text)',
+                      cursor: 'pointer',
+                      fontSize: 15,
+                      lineHeight: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    −
+                  </button>
+                  <input
+                    id="multi-paste-count"
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="1"
+                    value={multiPasteCount}
+                    onChange={(e) => setMultiPasteCount(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && hasEnoughMultiPasteSlots) {
+                        handleMultiPaste()
+                      } else if (e.key === 'Escape') {
+                        setMultiPasteOpen(false)
+                      }
+                    }}
+                    style={{
+                      width: 56,
+                      height: 28,
+                      padding: '0 6px',
+                      borderRadius: 6,
+                      border: `1px solid ${!isValidMultiPasteCount || !hasEnoughMultiPasteSlots ? '#ef4444' : 'var(--border)'}`,
+                      background: 'var(--surface3)',
+                      color: 'var(--text)',
+                      caretColor: 'var(--gold)',
+                      fontSize: 13,
+                      textAlign: 'center',
+                      outline: 'none',
+                      userSelect: 'text',
+                      pointerEvents: 'auto',
+                      WebkitAppRegion: 'no-drag',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const current = isValidMultiPasteCount ? parsedMultiPasteCount : 0
+                      setMultiPasteCount(String(current + 1))
+                    }}
+                    title="Sumar 1"
+                    style={{
+                      width: 26,
+                      height: 28,
+                      borderRadius: 6,
+                      border: '1px solid var(--border)',
+                      background: 'var(--surface3)',
+                      color: 'var(--text)',
+                      cursor: 'pointer',
+                      fontSize: 15,
+                      lineHeight: 1,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              {freeSlotsFromStart.length === 0 ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 6,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.45)',
+                    color: '#fca5a5',
+                    fontSize: 11.5,
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    No hay slots libres disponibles desde el slot {multiPasteStartIdx + 1}. No se pegará ningún pin.
+                  </span>
+                </div>
+              ) : isValidMultiPasteCount && parsedMultiPasteCount > freeSlotsFromStart.length ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 6,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#fcd34d',
+                    fontSize: 11.5,
+                    lineHeight: 1.35,
+                  }}
+                >
+                  <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    Solo hay {freeSlotsFromStart.length} slot{freeSlotsFromStart.length === 1 ? '' : 's'} libre{freeSlotsFromStart.length === 1 ? '' : 's'} de los {parsedMultiPasteCount} solicitados. No se pegará ningún pin hasta que haya espacio suficiente.
+                  </span>
+                </div>
+              ) : !isValidMultiPasteCount ? (
+                <div style={{ fontSize: 11.5, color: '#fca5a5' }}>
+                  Ingresá un número entero mayor o igual a 1.
+                </div>
+              ) : null}
+
+              <button
+                type="button"
+                disabled={allFreeSlots.length === 0}
+                onClick={handleFillTemplate}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: 6,
+                  border: `1px solid ${allFreeSlots.length > 0 ? 'var(--gold-dim)' : 'var(--border)'}`,
+                  background: allFreeSlots.length > 0 ? 'var(--gold-glow)' : 'var(--surface2)',
+                  color: allFreeSlots.length > 0 ? 'var(--gold)' : 'var(--text-muted)',
+                  cursor: allFreeSlots.length > 0 ? 'pointer' : 'not-allowed',
+                  fontSize: 12,
+                  fontWeight: 500,
+                }}
+              >
+                <ClipboardPaste size={13} />
+                Llenar toda la plantilla ({allFreeSlots.length} libre{allFreeSlots.length === 1 ? '' : 's'})
+              </button>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 2 }}>
+                <button
+                  type="button"
+                  onClick={() => setMultiPasteOpen(false)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border)',
+                    background: 'var(--surface3)',
+                    color: 'var(--text)',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                  }}
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasEnoughMultiPasteSlots}
+                  onClick={handleMultiPaste}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 12px',
+                    borderRadius: 6,
+                    border: 'none',
+                    background: hasEnoughMultiPasteSlots ? 'var(--gold)' : 'var(--surface3)',
+                    color: hasEnoughMultiPasteSlots ? '#141414' : 'var(--text-muted)',
+                    cursor: hasEnoughMultiPasteSlots ? 'pointer' : 'not-allowed',
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  <ClipboardPaste size={14} /> Pegar
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Multi-paste success toast */}
+      {multiPasteToast !== null && (
+        <div
+          style={{
+            position: 'fixed', top: 80, left: '50%', transform: 'translateX(-50%)',
+            background: 'var(--surface)', border: '1px solid var(--gold)',
+            borderRadius: 8, padding: '8px 18px', zIndex: 9999,
+            display: 'flex', alignItems: 'center', gap: 8,
+            boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
+            animation: 'fadeInUp 0.2s ease',
+          }}
+        >
+          <Check size={18} style={{ color: 'var(--gold)' }} />
+          <span style={{ fontSize: 18, color: 'var(--text)', fontFamily: 'Bebas Neue', letterSpacing: '0.06em' }}>
+            Se pegaron {multiPasteToast} copia{multiPasteToast === 1 ? '' : 's'}
+          </span>
+        </div>
+      )}
 
       {/* Template toast */}
       {templateToast && (
